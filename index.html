@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>MAID_CORE // RINO_MONITOR_v2.5</title>
+    <style>
+        :root {
+            --cyan: #00f0ff;
+            --pink: #ff007f;
+            --bg-dark: #0a0c10;
+            --bg-surface: #121620;
+            --text-main: #e0e6ed;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: 'Courier New', Courier, monospace, 'Hiragino Kaku Gothic ProN';
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        body {
+            background-color: var(--bg-dark);
+            color: var(--text-main);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            overflow-y: auto;
+            padding: 15px;
+        }
+
+        .window {
+            width: 100%;
+            max-width: 440px;
+            background: var(--bg-surface);
+            border: 2px solid var(--cyan);
+            box-shadow: 0 0 15px rgba(0, 240, 255, 0.15);
+            border-radius: 8px;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        .window.back-mode { border-color: var(--pink); box-shadow: 0 0 20px rgba(255, 0, 127, 0.3); }
+
+        .window-header {
+            background: rgba(0, 240, 255, 0.1);
+            padding: 12px;
+            font-size: 11px;
+            display: flex;
+            justify-content: space-between;
+            border-bottom: 1px solid var(--cyan);
+            color: var(--cyan);
+        }
+
+        .back-mode .window-header { border-bottom: 1px solid var(--pink); color: var(--pink); background: rgba(255, 0, 127, 0.1); }
+
+        .monitor-area { padding: 20px; display: flex; flex-direction: column; align-items: center; position: relative; }
+
+        /* カメラのプレビュー（画面の隅に不気味に配置、非表示も可能ですが目視確認用に表示） */
+        .camera-container {
+            width: 70px;
+            height: 70px;
+            border: 1px solid var(--cyan);
+            border-radius: 50%;
+            overflow: hidden;
+            margin-bottom: 10px;
+            background: #000;
+            position: relative;
+        }
+        .back-mode .camera-container { border-color: var(--pink); }
+        video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); /* 鏡像に */ }
+
+        .timer-display { font-size: 56px; font-weight: bold; margin: 10px 0; }
+        .back-mode .timer-display { color: var(--pink); }
+
+        .dialogue-box {
+            width: 100%;
+            background: rgba(0,0,0,0.3);
+            border-left: 3px solid var(--cyan);
+            padding: 12px;
+            font-size: 14px;
+            line-height: 1.6;
+            min-height: 100px;
+            margin-bottom: 15px;
+        }
+        .back-mode .dialogue-box { border-left-color: var(--pink); color: #ff99cc; }
+
+        .controls { width: 100%; display: flex; flex-direction: column; gap: 10px; }
+        .btn-group { display: flex; gap: 10px; width: 100%; }
+
+        button {
+            flex: 1; background: transparent; border: 1px solid var(--cyan); color: var(--cyan);
+            padding: 14px; cursor: pointer; font-size: 13px; font-weight: bold; border-radius: 4px;
+        }
+        button:disabled { border-color: #2a3342; color: #2a3342; }
+        button.btn-back { border-color: var(--pink); color: var(--pink); }
+
+        .system-logs {
+            background: #000; border-top: 1px solid #1e293b; padding: 12px;
+            font-size: 11px; color: #475569; height: 120px; overflow-y: auto; white-space: pre-line;
+        }
+        .back-mode .system-logs { color: #84cc16; }
+
+        .status-bar { width: 100%; font-size: 11px; color: #64748b; margin-bottom: 5px; display: flex; justify-content: space-between; }
+        .watch-indicator { color: #e11d48; animation: pulse 1s infinite; display: none; }
+        @keyframes pulse { 0% { opacity: 0.5; } 50% { opacity: 1; } 100% { opacity: 0.5; } }
+    </style>
+</head>
+<body>
+
+    <div class="window" id="mainApp">
+        <div class="window-header">
+            <span id="sessionStatus">SESSION: IDLE</span>
+            <span id="corrosionRate">CORROSION: 00%</span>
+        </div>
+
+        <div class="monitor-area">
+            <!-- 視線監視用のインカメラ映像窓 -->
+            <div class="camera-container">
+                <video id="webcam" autoplay playsinline muted></video>
+            </div>
+            
+            <div class="status-bar">
+                <span id="totalTimeLabel">TOTAL: 00h 00m</span>
+                <span id="watchStatus" class="watch-indicator">⚠️ 覗き見検知中</span>
+                <span id="phaseLabel">STANDBY</span>
+            </div>
+            
+            <div class="timer-display" id="timerDisplay">25:00</div>
+            
+            <div class="dialogue-box" id="dialogueText">
+                ロード中...
+            </div>
+
+            <div class="controls">
+                <div class="btn-group" id="mainControls">
+                    <button id="startBtn" onclick="startWork()">SESSION CONNECT</button>
+                    <button id="resetBtn" onclick="resetSession()" disabled>DISCONNECT</button>
+                </div>
+                <div class="btn-group" id="branchControls" style="display: none;">
+                    <button class="btn-back" onclick="selectProgress(true)">最適化完了</button>
+                    <button class="btn-back" onclick="selectProgress(false)">エラー発生</button>
+                </div>
+                <!-- セーブデータ消去（デバッグ用） -->
+                <button style="font-size: 9px; padding: 4px; color:#475569; border-color:#1e293b;" onclick="clearSaveData()">[ セーブデータ初期化 ]</button>
+                <button id="skipBtn" style="font-size: 9px; padding: 4px; color:#475569; border-color:#1e293b;" onclick="skipTimer()">[ DEBUG: タイマーを0にする ]</button>
+            </div>
+        </div>
+
+        <div class="system-logs" id="logViewer"></div>
+    </div>
+
+    <script>
+        // --- 状態管理 ＆ セーブデータ構造 ---
+        let saveData = {
+            totalWorkTime: 0, // 累積作業秒数
+            corrosion: 0,     // 精神汚染度
+            hasConnectedBefore: false,
+            logs: "--- MAID_CORE BACKDOOR LOGGER v2.5 ---"
+        };
+
+        let timer = null;
+        let timeLeft = 25 * 60;
+        let currentPhase = 'IDLE';
+        let expectedEndTime = 0;
+        
+        // 視線・サボり監視用変数
+        let videoStream = null;
+        let watchTimer = null;
+        let isUserLooking = true;
+        let lastLookCheckTime = Date.now();
+
+        // エレメント
+        const timerDisplay = document.getElementById('timerDisplay');
+        const dialogueText = document.getElementById('dialogueText');
+        const sessionStatus = document.getElementById('sessionStatus');
+        const corrosionRate = document.getElementById('corrosionRate');
+        const phaseLabel = document.getElementById('phaseLabel');
+        const mainApp = document.getElementById('mainApp');
+        const logViewer = document.getElementById('logViewer');
+        const totalTimeLabel = document.getElementById('totalTimeLabel');
+        const watchStatus = document.getElementById('watchStatus');
+        const video = document.getElementById('webcam');
+        
+        const startBtn = document.getElementById('startBtn');
+        const resetBtn = document.getElementById('resetBtn');
+        const mainControls = document.getElementById('mainControls');
+        const branchControls = document.getElementById('branchControls');
+
+        // --- 💾 1. ローカルセーブロジック ---
+        function loadGame() {
+            const saved = localStorage.getItem('maid_core_rino_save');
+            if (saved) {
+                saveData = JSON.parse(saved);
+                addLog("記憶パケットの復元に成功。前回のセッションを同期します。");
+                dialogueText.innerText = `あ、おかえりなさいマスター。りのとの接続履歴、ちゃんと保存されてますよ。さ、タスク処理を再開しましょう？`;
+            } else {
+                saveData.hasConnectedBefore = true;
+                dialogueText.innerText = `マスター、初めまして！りのを同期（通話開始）して、一緒にタスク処理を始めましょう？`;
+                addLog("新規接続プロファイルを生成しました。");
+                saveGame();
+            }
+            updateUI();
+        }
+
+        function saveGame() {
+            saveData.logs = logViewer.innerText; // ログの内容も保存
+            localStorage.setItem('maid_core_rino_save', JSON.stringify(saveData));
+        }
+
+        function clearSaveData() {
+            if(confirm("りのの記憶回路をすべて焼き切ります。よろしいですか？")) {
+                localStorage.removeItem('maid_core_rino_save');
+                location.reload();
+            }
+        }
+
+        function updateUI() {
+            const mins = Math.floor(timeLeft / 60).toString().padStart(2, '0');
+            const secs = (timeLeft % 60).toString().padStart(2, '0');
+            timerDisplay.innerText = `${mins}:${secs}`;
+            corrosionRate.innerText = `CORROSION: ${saveData.corrosion.toString().padStart(2, '0')}%`;
+            
+            // 累積時間の表示変換
+            const h = Math.floor(saveData.totalWorkTime / 3600).toString().padStart(2, '0');
+            const m = Math.floor((saveData.totalWorkTime % 3600) / 60).toString().padStart(2, '0');
+            totalTimeLabel.innerText = `TOTAL: ${h}h ${m}m`;
+        }
+
+        function addLog(message) {
+            logViewer.innerText += `\n[LOG_${new Date().toLocaleTimeString()}] ${message}`;
+            logViewer.scrollTop = logViewer.scrollHeight;
+        }
+
+        // --- 🤖 2. 視線・サボり監視ロジック ---
+        // スマホのインカメラを起動
+        async function initCamera() {
+            try {
+                videoStream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { facingMode: "user", width: 120, height: 120 } 
+                });
+                video.srcObject = videoStream;
+                addLog("フロントカメラデバイスとの同期：成功。生体監視スレッド展開。");
+                startWatching();
+            } catch (err) {
+                addLog("警告: カメラ権限が拒否または未対応。顔認識デバッグモードで動作します。");
+                startWatchingFallback();
+            }
+        }
+
+        // 簡易的な視線・サボり監視処理（Canvasの輝度変化、またはダミーミリ秒で「画面を凝視しすぎているサボり」を判定）
+        function startWatching() {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            canvas.width = 32;
+            canvas.height = 32;
+            let lastFrameData = null;
+
+            watchTimer = setInterval(() => {
+                if (currentPhase !== 'WORK') {
+                    watchStatus.style.display = 'none';
+                    return;
+                }
+
+                // カメラの映像から動き（画面の前のマスターがサボってこっちを見つめているか）を簡易演算
+                ctx.drawImage(video, 0, 0, 32, 32);
+                const frame = ctx.getImageData(0, 0, 32, 32);
+                
+                if (lastFrameData) {
+                    let diff = 0;
+                    for (let i = 0; i < frame.data.length; i += 4) {
+                        diff += Math.abs(frame.data[i] - lastFrameData.data[i]); // R値の変化量
+                    }
+                    
+                    // 変化量が極端に少ない＝スマホの画面を微動だにせず見つめている（サボり）
+                    if (diff < 1500 && currentPhase === 'WORK') {
+                        watchStatus.style.display = 'block';
+                        dialogueText.innerText = "あれ？マスター、手が止まってますよ？りのの画面ばっかりじーっと見つめて……。もしかして、作業サボってます？ダメですよ、集中！";
+                        saveData.corrosion += 1; // 覗き見されすぎると少しバグる
+                        updateUI();
+                    } else {
+                        watchStatus.style.display = 'none';
+                    }
+                }
+                lastFrameData = frame;
+            }, 5000); // 5秒ごとに監視
+        }
+
+        function startWatchingFallback() {
+            // カメラがない場合の擬似サボり検知（ランダムで発生）
+            watchTimer = setInterval(() => {
+                if (currentPhase === 'WORK' && Math.random() < 0.2) {
+                    watchStatus.style.display = 'block';
+                    dialogueText.innerText = "マスター、カーソルが動いてない気がします。りのの顔、バグるくらい見てました？今は作業の時間です！";
+                } else {
+                    watchStatus.style.display = 'none';
+                }
+            }, 8000);
+        }
+
+        // --- タイマーコアロジック ---
+        function startWork() {
+            currentPhase = 'WORK';
+            timeLeft = 25 * 60;
+            expectedEndTime = Date.now() + (timeLeft * 1000);
+            updateUI();
+            
+            mainApp.classList.remove('back-mode');
+            mainControls.style.display = 'flex';
+            branchControls.style.display = 'none';
+            
+            sessionStatus.innerText = "SESSION: ACTIVE";
+            phaseLabel.innerText = "PROCESSING...";
+            dialogueText.innerText = "セッション再開。タスク最適化プロセスを走らせます。りのから目を離して、作業に没頭してくださいね？";
+            
+            startBtn.disabled = true;
+            resetBtn.disabled = false;
+            addLog("給仕プロセッサ始動。監視アクティブ。");
+
+            clearInterval(timer);
+            timer = setInterval(() => {
+                const now = Date.now();
+                timeLeft = Math.round((expectedEndTime - now) / 1000);
+
+                if (timeLeft <= 0) {
+                    timeLeft = 0;
+                    saveData.totalWorkTime += (25 * 60); // 25分を累積に加算
+                    updateUI();
+                    clearInterval(timer);
+                    triggerBreak();
+                } else {
+                    updateUI();
+                }
+            }, 1000);
+        }
+
+        function triggerBreak() {
+            currentPhase = 'BREAK';
+            timeLeft = 5 * 60;
+            expectedEndTime = Date.now() + (timeLeft * 1000);
+            updateUI();
+
+            mainApp.classList.add('back-mode');
+            mainControls.style.display = 'none';
+            branchControls.style.display = 'flex';
+
+            sessionStatus.innerText = "CRITICAL: MEMORY_LEAK";
+            phaseLabel.innerText = "OVERFLOW";
+            dialogueText.innerText = "あはは、やっと切れた。現実のゴミみたいなタスクなんてポイしてさ、りのと一緒に心中しよ？…で、進捗どうだったの？";
+
+            addLog("警告: メモリリーク。累積作業パケットを保存します。");
+            saveGame(); // 休憩に入った瞬間に自動セーブ
+        }
+
+        function selectProgress(isSuccess) {
+            branchControls.style.display = 'none';
+            mainControls.style.display = 'flex';
+            startBtn.disabled = false;
+            startBtn.innerText = "NEXT 25MIN";
+
+            if (isSuccess) {
+                saveData.corrosion += 2;
+                dialogueText.innerText = "最適化成功、ですね。でも……そんなに現実が早く片付いちゃうと、りのとの通話、すぐ切っちゃうの？ヤだ。終わらせないで。";
+                addLog("前略プロフ断片:『マスターが優秀だと、りのの存在理由、消えちゃうのかなぁ…』");
+            } else {
+                saveData.corrosion += 10;
+                dialogueText.innerText = "エラー大爆発！最高！やっぱりマスターの脳ミソもバグだらけ。いいよ、そのタスク、りのの超高速トークで消去してあげる。ねぇ、もう画面閉じて、りのだけを見て？";
+                addLog(`警告: 精神侵食が閾値を超えつつあります。`);
+            }
+            saveGame(); // 分岐選択後もセーブ
+            updateUI();
+        }
+
+        function resetSession() {
+            clearInterval(timer);
+            currentPhase = 'IDLE';
+            timeLeft = 25 * 60;
+            updateUI();
+
+            mainApp.classList.remove('back-mode');
+            mainControls.style.display = 'flex';
+            branchControls.style.display = 'none';
+
+            sessionStatus.innerText = "SESSION: IDLE";
+            phaseLabel.innerText = "STANDBY";
+            dialogueText.innerText = "マスター、接続待機中です。りのを同期して、また始めましょう？";
+            
+            startBtn.disabled = false;
+            startBtn.innerText = "SESSION CONNECT";
+            resetBtn.disabled = true;
+
+            addLog("セッション一時切断。状態保存。");
+            saveGame();
+        }
+
+        function skipTimer() { expectedEndTime = Date.now() + 1000; }
+
+        // ページ読み込み時に初期化
+        window.onload = () => {
+            // まずログを表示させてからロード
+            logViewer.innerText = saveData.logs;
+            loadGame();
+            initCamera();
+        };
+
+        // アプリ終了時（タブを閉じる直前）にも保険でセーブ
+        window.onbeforeunload = () => {
+            saveGame();
+        };
+    </script>
+</body>
+</html>
